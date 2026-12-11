@@ -287,17 +287,18 @@ $newSignInFns = @'
   let gisReady = false;
 
   function gisInit() {
-    if (gisReady || !window.google || !window.google.accounts) return;
-    gisReady = true;
+    if (!window.google || !window.google.accounts) return;
     google.accounts.id.initialize({
       client_id: CLIENT_ID,
       callback: onGisSignIn,
       auto_select: false,
       cancel_on_tap_outside: true,
+      ux_mode: 'popup',
     });
-    // Render the official Google button into #gbtnWrap
+    // Render the official Google Sign-In button into #gbtnWrap
     const wrap = document.getElementById('gbtnWrap');
-    if (wrap && !wrap.children.length) {
+    if (wrap) {
+      wrap.innerHTML = '';
       google.accounts.id.renderButton(wrap, {
         type: 'standard',
         theme: 'outline',
@@ -306,8 +307,10 @@ $newSignInFns = @'
         shape: 'pill',
         logo_alignment: 'left',
         width: 280,
+        locale: lang === 'th' ? 'th' : 'en',
       });
     }
+    gisReady = true;
   }
 
   async function onGisSignIn(response) {
@@ -320,22 +323,20 @@ $newSignInFns = @'
       if (!r || !r.ok) throw new Error((r && r.error) || 'NO_REPLY');
       handleStart(r);
     } catch (err) {
+      console.error('GIS sign-in error:', err);
       signInError = 'signInFailed'; view = 'signin'; render();
     }
   }
 
   function switchAccount() {
     session = null; signInError = ''; view = 'signin';
-    // Revoke GIS session so the account picker shows again
     if (window.google && window.google.accounts) {
       google.accounts.id.disableAutoSelect();
     }
+    // Re-render the button (it disappears after sign-in)
+    gisReady = false;
     render();
-    // Re-render GIS button (it may have disappeared after sign-in)
     setTimeout(function() {
-      const wrap = document.getElementById('gbtnWrap');
-      if (wrap) wrap.innerHTML = '';
-      gisReady = false;
       if (window.google && window.google.accounts) gisInit();
     }, 50);
   }
@@ -384,10 +385,10 @@ $examJs = $examJs -replace '(?m)^  let pollTimer = null;.*$', ''
 $jsPost = '
   // examInit is called by showScreen(''examtake'', ...) in the app
   window.examInit = function () {
-    // Sync language with current app language
+    // Sync language from localStorage (same key the app uses)
     try {
-      var al = document.documentElement.lang;
-      if (LANGUAGES.some(function(l){ return l.code === al; })) lang = al;
+      var stored = localStorage.getItem(''mh_lang'');
+      if (stored && LANGUAGES.some(function(l){ return l.code === stored; })) lang = stored;
     } catch(e) {}
     // Populate exam language buttons (once)
     var el = document.getElementById(''examLangs'');
@@ -398,13 +399,16 @@ $jsPost = '
         b.addEventListener(''click'', function() {
           lang = l.code;
           try { localStorage.setItem(''mh_lang'', lang); } catch(e) {}
+          // Re-render GIS button with new locale
+          gisReady = false;
+          if (window.google && window.google.accounts) gisInit();
           render();
         });
         el.appendChild(b);
       });
     }
     render();
-    // Init GIS if script already loaded, else wait for it
+    // Init GIS (may already be loaded or still loading)
     if (window.google && window.google.accounts) {
       gisInit();
     } else {
