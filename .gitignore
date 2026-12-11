@@ -1,0 +1,18 @@
+# OS / editor noise
+.DS_Store
+Thumbs.db
+desktop.ini
+*.swp
+*~
+
+# Node (only if a build step is ever added later)
+node_modules/
+npm-debug.log*
+
+# Local build tooling
+/build-local/
+*.log
+
+# Never commit drafts or snippet scratch files
+snippets/
+index-draft.html
