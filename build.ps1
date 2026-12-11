@@ -20,14 +20,7 @@ $app = $app.Replace(
     'window.EXAM_URL = ''''; // exam is inline - see #screenExamTake'
 )
 
-# ── Patch 1b: add GIS script tag before Tailwind ────────────────────────────
-$app = $app.Replace(
-    '  <!-- Tailwind CSS -->',
-    '  <!-- Google Identity Services -->
-  <script src="https://accounts.google.com/gsi/client" async defer></script>
-
-  <!-- Tailwind CSS -->'
-)
+# ── Patch 1b: GIS script tag not needed (using OAuth redirect, not GIS) ──────
 
 
 $oldA = '<a id="examStartLink" href="#" target="_blank" rel="noopener" class="inline-flex items-center gap-2 px-7 py-3.5 rounded-2xl bg-orange-500 hover:bg-orange-400 text-white text-lg font-bold shadow-lg shadow-orange-500/25 transition-colors">'
@@ -177,26 +170,12 @@ if ($trimmed.EndsWith($trailingRender)) {
 # ── Inject sign-in overlay into #screenExam (before closing </section>) ──────
 # The overlay sits on top of the exam info screen when user clicks Start the exam
 $overlayHtml = '
-      <!-- GIS sign-in overlay (shown by window.examStart()) -->
+      <!-- Sign-in note (shown when user clicks Start the exam) -->
       <div id="examSignInOverlay" class="hidden" style="position:absolute;inset:0;background:rgba(15,23,42,.75);display:flex;align-items:center;justify-content:center;z-index:100;border-radius:inherit">
         <div style="background:#fff;border-radius:20px;padding:28px 32px;text-align:center;max-width:340px;width:90%;box-shadow:0 20px 60px rgba(0,0,0,.35)">
-          <p style="font-weight:700;font-size:17px;margin:0 0 6px;color:#0f172a">Sign in to start</p>
-          <p style="font-size:13px;color:#64748b;margin:0 0 18px">Use your company Google account</p>
-          <!-- GIS declarative: data-client_id + data-callback per Google Codelab -->
-          <div id="g_id_onload"
-            data-client_id="99286904229-7pl4rkrm09trukoslosc7iogr5vuuj44.apps.googleusercontent.com"
-            data-callback="handleCredentialResponse"
-            data-auto_prompt="false">
-          </div>
-          <div class="g_id_signin"
-            data-type="standard"
-            data-theme="outline"
-            data-text="signin_with"
-            data-shape="pill"
-            data-logo_alignment="left"
-            data-width="280">
-          </div>
-          <button onclick="document.getElementById(''examSignInOverlay'').classList.add(''hidden'')" style="margin-top:12px;font-size:13px;color:#64748b;background:none;border:none;cursor:pointer">Cancel</button>
+          <p style="font-weight:700;font-size:17px;margin:0 0 6px;color:#0f172a">Redirecting to Google sign-in…</p>
+          <p style="font-size:13px;color:#64748b;margin:0 0 18px">You will be taken to Google to sign in with your company account, then returned here automatically.</p>
+          <div style="display:inline-block;width:28px;height:28px;border:3px solid #e2e8f0;border-top-color:#f97316;border-radius:50%;animation:spin .8s linear infinite"></div>
         </div>
       </div>'
 
@@ -327,40 +306,55 @@ $oldSignInFns = @'
 '@
 $newSignInFns = @'
   // ===================================================================
-  // SIGN IN — GIS declarative (data-attribute) approach per Google Codelab
-  // google.accounts.id reads data-client_id + data-callback automatically.
-  // No initialize() / renderButton() calls needed.
+  // SIGN IN — same-tab OAuth redirect (no popup, no blocker)
+  // "Start the exam" redirects this tab to Apps Script which redirects
+  // to Google OAuth, then Google redirects back to Apps Script callback,
+  // which redirects back to Vercel with ?session=<hs>.
+  // On load, if ?session= is present, poll the backend for the session.
   // ===================================================================
 
-  // Global callback — GIS calls this with the credential response
-  window.handleCredentialResponse = function(response) {
-    // Hide sign-in overlay
-    var overlay = document.getElementById('examSignInOverlay');
-    if (overlay) overlay.classList.add('hidden');
-    if (!response || !response.credential) return;
-    // Navigate to exam take screen and show loading
-    window.showScreen('examtake', true);
-    view = 'loading'; render();
-    api({ action: 'start', idToken: response.credential }).then(function(r) {
-      if (!r || !r.ok) throw new Error((r && r.error) || 'NO_REPLY');
-      handleStart(r);
-    }).catch(function(err) {
-      console.error('Sign-in error:', err);
-      window.showScreen('exam', false);
-    });
-  };
+  function generateHsId() {
+    return Array.from(crypto.getRandomValues(new Uint8Array(16)),
+      function(b) { return b.toString(16).padStart(2, '0'); }).join('');
+  }
 
   // Called by Start the exam button onclick="window.examStart()"
   window.examStart = function() {
-    var overlay = document.getElementById('examSignInOverlay');
-    if (overlay) overlay.classList.remove('hidden');
+    var hsId = generateHsId();
+    try { sessionStorage.setItem('mh_hs', hsId); } catch(e) {}
+    var url = API_URL + '?page=signin&hs=' + encodeURIComponent(hsId) + '&lang=' + encodeURIComponent(lang);
+    window.location.href = url;
   };
+
+  // On page load: check if we just returned from OAuth redirect (?session=<hs>)
+  (function checkSessionReturn() {
+    var params = new URLSearchParams(window.location.search);
+    var hs = params.get('session');
+    if (!hs) return;
+    // Clean URL without reloading
+    history.replaceState(null, '', window.location.pathname);
+    // Navigate to exam take screen and poll
+    window.showScreen('examtake', true);
+    view = 'loading'; render();
+    api({ action: 'poll', hs: hs }).then(function(r) {
+      if (!r) throw new Error('NO_REPLY');
+      if (r.waiting) throw new Error('SESSION_NOT_READY');
+      handleStart(r);
+    }).catch(function(err) {
+      console.error('Session poll error:', err);
+      view = 'loading'; render();
+      // Retry once after 1.5s (Apps Script may still be writing to cache)
+      setTimeout(function() {
+        api({ action: 'poll', hs: hs }).then(function(r) {
+          if (!r || r.waiting) { window.showScreen('exam', false); return; }
+          handleStart(r);
+        }).catch(function() { window.showScreen('exam', false); });
+      }, 1500);
+    });
+  })();
 
   function switchAccount() {
     session = null;
-    if (window.google && window.google.accounts) {
-      google.accounts.id.disableAutoSelect();
-    }
     window.examStart();
   }
 
@@ -436,12 +430,11 @@ $app = $app.Replace('</body>', $examJsBlock + '</body>')
 # ── Verification checks ───────────────────────────────────────────────────────
 $checks = @(
     @{ label='EXAM_URL cleared';              pass=$app.Contains("window.EXAM_URL = '';") },
-    @{ label='GIS script tag added';          pass=$app.Contains('accounts.google.com/gsi/client') },
+    @{ label='no GIS script tag';             pass=(-not $app.Contains('accounts.google.com/gsi/client')) },
     @{ label='examStartLink calls examStart'; pass=$app.Contains('onclick="window.examStart()"') },
+    @{ label='examStart redirects same-tab';  pass=$app.Contains('window.location.href = url') },
+    @{ label='checkSessionReturn on load';    pass=$app.Contains('checkSessionReturn') },
     @{ label='sign-in overlay injected';      pass=$app.Contains('id="examSignInOverlay"') },
-    @{ label='g_id_onload with client_id';    pass=$app.Contains('id="g_id_onload"') },
-    @{ label='g_id_signin div';               pass=$app.Contains('class="g_id_signin"') },
-    @{ label='handleCredentialResponse';      pass=$app.Contains('window.handleCredentialResponse') },
     @{ label='examStart exported';            pass=$app.Contains('window.examStart') },
     @{ label='screenExamTake injected';       pass=$app.Contains('id="screenExamTake"') },
     @{ label='no signin card in examtake';    pass=(-not $app.Contains('id="signin"')) },

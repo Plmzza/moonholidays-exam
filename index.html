@@ -10,9 +10,6 @@
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700;800&family=Noto+Sans+Thai:wght@300;400;500;600;700;800&family=Noto+Sans+Hebrew:wght@300;400;500;600;700;800&display=swap" rel="stylesheet" />
 
-  <!-- Google Identity Services -->
-  <script src="https://accounts.google.com/gsi/client" async defer></script>
-
   <!-- Tailwind CSS -->
   <script src="https://cdn.tailwindcss.com"></script>
   <script>
@@ -952,26 +949,12 @@
           <p id="examNotReady" class="hidden w-full text-sm font-medium text-red-600" data-i18n="exam.notReady"></p>
         </div>
       
-      <!-- GIS sign-in overlay (shown by window.examStart()) -->
+      <!-- Sign-in note (shown when user clicks Start the exam) -->
       <div id="examSignInOverlay" class="hidden" style="position:absolute;inset:0;background:rgba(15,23,42,.75);display:flex;align-items:center;justify-content:center;z-index:100;border-radius:inherit">
         <div style="background:#fff;border-radius:20px;padding:28px 32px;text-align:center;max-width:340px;width:90%;box-shadow:0 20px 60px rgba(0,0,0,.35)">
-          <p style="font-weight:700;font-size:17px;margin:0 0 6px;color:#0f172a">Sign in to start</p>
-          <p style="font-size:13px;color:#64748b;margin:0 0 18px">Use your company Google account</p>
-          <!-- GIS declarative: data-client_id + data-callback per Google Codelab -->
-          <div id="g_id_onload"
-            data-client_id="99286904229-7pl4rkrm09trukoslosc7iogr5vuuj44.apps.googleusercontent.com"
-            data-callback="handleCredentialResponse"
-            data-auto_prompt="false">
-          </div>
-          <div class="g_id_signin"
-            data-type="standard"
-            data-theme="outline"
-            data-text="signin_with"
-            data-shape="pill"
-            data-logo_alignment="left"
-            data-width="280">
-          </div>
-          <button onclick="document.getElementById('examSignInOverlay').classList.add('hidden')" style="margin-top:12px;font-size:13px;color:#64748b;background:none;border:none;cursor:pointer">Cancel</button>
+          <p style="font-weight:700;font-size:17px;margin:0 0 6px;color:#0f172a">Redirecting to Google sign-inâ€¦</p>
+          <p style="font-size:13px;color:#64748b;margin:0 0 18px">You will be taken to Google to sign in with your company account, then returned here automatically.</p>
+          <div style="display:inline-block;width:28px;height:28px;border:3px solid #e2e8f0;border-top-color:#f97316;border-radius:50%;animation:spin .8s linear infinite"></div>
         </div>
       </div>
 </section>
@@ -1971,40 +1954,55 @@
   }
 
   // ===================================================================
-  // SIGN IN â€” GIS declarative (data-attribute) approach per Google Codelab
-  // google.accounts.id reads data-client_id + data-callback automatically.
-  // No initialize() / renderButton() calls needed.
+  // SIGN IN â€” same-tab OAuth redirect (no popup, no blocker)
+  // "Start the exam" redirects this tab to Apps Script which redirects
+  // to Google OAuth, then Google redirects back to Apps Script callback,
+  // which redirects back to Vercel with ?session=<hs>.
+  // On load, if ?session= is present, poll the backend for the session.
   // ===================================================================
 
-  // Global callback â€” GIS calls this with the credential response
-  window.handleCredentialResponse = function(response) {
-    // Hide sign-in overlay
-    var overlay = document.getElementById('examSignInOverlay');
-    if (overlay) overlay.classList.add('hidden');
-    if (!response || !response.credential) return;
-    // Navigate to exam take screen and show loading
-    window.showScreen('examtake', true);
-    view = 'loading'; render();
-    api({ action: 'start', idToken: response.credential }).then(function(r) {
-      if (!r || !r.ok) throw new Error((r && r.error) || 'NO_REPLY');
-      handleStart(r);
-    }).catch(function(err) {
-      console.error('Sign-in error:', err);
-      window.showScreen('exam', false);
-    });
-  };
+  function generateHsId() {
+    return Array.from(crypto.getRandomValues(new Uint8Array(16)),
+      function(b) { return b.toString(16).padStart(2, '0'); }).join('');
+  }
 
   // Called by Start the exam button onclick="window.examStart()"
   window.examStart = function() {
-    var overlay = document.getElementById('examSignInOverlay');
-    if (overlay) overlay.classList.remove('hidden');
+    var hsId = generateHsId();
+    try { sessionStorage.setItem('mh_hs', hsId); } catch(e) {}
+    var url = API_URL + '?page=signin&hs=' + encodeURIComponent(hsId) + '&lang=' + encodeURIComponent(lang);
+    window.location.href = url;
   };
+
+  // On page load: check if we just returned from OAuth redirect (?session=<hs>)
+  (function checkSessionReturn() {
+    var params = new URLSearchParams(window.location.search);
+    var hs = params.get('session');
+    if (!hs) return;
+    // Clean URL without reloading
+    history.replaceState(null, '', window.location.pathname);
+    // Navigate to exam take screen and poll
+    window.showScreen('examtake', true);
+    view = 'loading'; render();
+    api({ action: 'poll', hs: hs }).then(function(r) {
+      if (!r) throw new Error('NO_REPLY');
+      if (r.waiting) throw new Error('SESSION_NOT_READY');
+      handleStart(r);
+    }).catch(function(err) {
+      console.error('Session poll error:', err);
+      view = 'loading'; render();
+      // Retry once after 1.5s (Apps Script may still be writing to cache)
+      setTimeout(function() {
+        api({ action: 'poll', hs: hs }).then(function(r) {
+          if (!r || r.waiting) { window.showScreen('exam', false); return; }
+          handleStart(r);
+        }).catch(function() { window.showScreen('exam', false); });
+      }, 1500);
+    });
+  })();
 
   function switchAccount() {
     session = null;
-    if (window.google && window.google.accounts) {
-      google.accounts.id.disableAutoSelect();
-    }
     window.examStart();
   }
 
