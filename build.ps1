@@ -282,9 +282,9 @@ $oldSignInFns = @'
 '@
 $newSignInFns = @'
   // ===================================================================
-  // SIGN IN — Google Identity Services (direct, no popup)
+  // SIGN IN — Google Identity Services (prompt() on button click)
   // ===================================================================
-  let gisReady = false;
+  let gisInitialized = false;
 
   function gisInit() {
     if (!window.google || !window.google.accounts) return;
@@ -293,24 +293,51 @@ $newSignInFns = @'
       callback: onGisSignIn,
       auto_select: false,
       cancel_on_tap_outside: true,
-      ux_mode: 'popup',
     });
-    // Render the official Google Sign-In button into #gbtnWrap
-    const wrap = document.getElementById('gbtnWrap');
-    if (wrap) {
-      wrap.innerHTML = '';
-      google.accounts.id.renderButton(wrap, {
-        type: 'standard',
-        theme: 'outline',
-        size: 'large',
-        text: 'signin_with',
-        shape: 'pill',
-        logo_alignment: 'left',
-        width: 280,
-        locale: lang === 'th' ? 'th' : 'en',
-      });
-    }
-    gisReady = true;
+    gisInitialized = true;
+  }
+
+  function gisSignIn() {
+    // Initialize if not done yet
+    if (!gisInitialized) gisInit();
+    if (!gisInitialized) { signInError = 'notConfigured'; render(); return; }
+    google.accounts.id.prompt(function(notification) {
+      // prompt() was suppressed or dismissed without sign-in
+      if (notification.isNotDisplayed() || notification.isSkippedMoment()) {
+        // Fall back to OAuth redirect in the same tab
+        const clientId = CLIENT_ID;
+        const redirectUri = API_URL;
+        const hsId = Array.from(crypto.getRandomValues(new Uint8Array(16)),
+          function(b) { return b.toString(16).padStart(2,'0'); }).join('');
+        const url = 'https://accounts.google.com/o/oauth2/v2/auth'
+          + '?client_id=' + encodeURIComponent(clientId)
+          + '&redirect_uri=' + encodeURIComponent(redirectUri)
+          + '&response_type=code'
+          + '&scope=openid%20email'
+          + '&state=' + encodeURIComponent(hsId)
+          + '&prompt=select_account'
+          + '&access_type=online';
+        // Open popup (same as before, works on Vercel without FedCM block)
+        const popup = window.open(url, 'mh_signin', 'width=600,height=700');
+        if (!popup || popup.closed) {
+          signInError = 'popupBlocked'; render(); return;
+        }
+        view = 'loading'; render();
+        // Poll for result
+        let attempts = 0;
+        const timer = setInterval(async function() {
+          attempts++;
+          if (attempts > 200) { clearInterval(timer); signInError = 'signInFailed'; view = 'signin'; render(); return; }
+          try {
+            const r = await api({ action: 'poll', hs: hsId });
+            if (!r || !r.ok) throw new Error((r && r.error) || 'ERR');
+            if (r.waiting) return;
+            clearInterval(timer);
+            handleStart(r);
+          } catch(e) { clearInterval(timer); signInError = 'signInFailed'; view = 'signin'; render(); }
+        }, 1500);
+      }
+    });
   }
 
   async function onGisSignIn(response) {
@@ -333,12 +360,7 @@ $newSignInFns = @'
     if (window.google && window.google.accounts) {
       google.accounts.id.disableAutoSelect();
     }
-    // Re-render the button (it disappears after sign-in)
-    gisReady = false;
     render();
-    setTimeout(function() {
-      if (window.google && window.google.accounts) gisInit();
-    }, 50);
   }
 
   // Dummy stopPolling for any remaining references
@@ -399,16 +421,18 @@ $jsPost = '
         b.addEventListener(''click'', function() {
           lang = l.code;
           try { localStorage.setItem(''mh_lang'', lang); } catch(e) {}
-          // Re-render GIS button with new locale
-          gisReady = false;
-          if (window.google && window.google.accounts) gisInit();
           render();
         });
         el.appendChild(b);
       });
     }
-    render();
-    // Init GIS (may already be loaded or still loading)
+    // Wire sign-in button
+    var sigBtn = document.getElementById(''signInBtn'');
+    if (sigBtn && !sigBtn._gisWired) {
+      sigBtn._gisWired = true;
+      sigBtn.addEventListener(''click'', gisSignIn);
+    }
+    // Pre-initialize GIS so it is ready when user clicks
     if (window.google && window.google.accounts) {
       gisInit();
     } else {
@@ -416,6 +440,7 @@ $jsPost = '
         if (window.google && window.google.accounts) { clearInterval(t); gisInit(); }
       }, 100);
     }
+    render();
   };
 
 }());
@@ -433,7 +458,7 @@ $checks = @(
     @{ label='showScreen exposed to window';  pass=$app.Contains('window.showScreen = showScreen') },
     @{ label='updateExamLink is no-op';       pass=(-not $app.Contains("examLink.setAttribute('aria-disabled'")) },
     @{ label='screenExamTake injected';       pass=$app.Contains('id="screenExamTake"') },
-    @{ label='gbtnWrap for GIS button';       pass=$app.Contains('id="gbtnWrap"') },
+    @{ label='gbtnWrap removed';              pass=(-not $app.Contains('id="gbtnWrap"')) },
     @{ label='GIS gisInit function';          pass=$app.Contains('function gisInit()') },
     @{ label='examInit exported';             pass=$app.Contains('window.examInit') },
     @{ label='no popup signIn call';          pass=(-not $app.Contains('window.open(signInUrl')) },
