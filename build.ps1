@@ -31,7 +31,7 @@ $app = $app.Replace(
 
 
 $oldA = '<a id="examStartLink" href="#" target="_blank" rel="noopener" class="inline-flex items-center gap-2 px-7 py-3.5 rounded-2xl bg-orange-500 hover:bg-orange-400 text-white text-lg font-bold shadow-lg shadow-orange-500/25 transition-colors">'
-$newB = '<button type="button" id="examStartLink" onclick="showScreen(''examtake'',true)" class="inline-flex items-center gap-2 px-7 py-3.5 rounded-2xl bg-orange-500 hover:bg-orange-400 text-white text-lg font-bold shadow-lg shadow-orange-500/25 transition-colors">'
+$newB = '<button type="button" id="examStartLink" onclick="window.examStart()" class="inline-flex items-center gap-2 px-7 py-3.5 rounded-2xl bg-orange-500 hover:bg-orange-400 text-white text-lg font-bold shadow-lg shadow-orange-500/25 transition-colors">'
 $app = $app.Replace($oldA, $newB)
 
 # Replace the closing </a> right after the arrow SVG (CRLF variant first, then LF)
@@ -174,6 +174,38 @@ if ($trimmed.EndsWith($trailingRender)) {
 # The block is: LANGUAGES.forEach((l) => { ... $('langs').appendChild(b); });
 # Keep it — it references $('langs') which now remaps to examLangs, so it's safe.
 
+# ── Inject sign-in overlay into #screenExam (before closing </section>) ──────
+# The overlay sits on top of the exam info screen when user clicks Start the exam
+$overlayHtml = '
+      <!-- GIS sign-in overlay (shown by window.examStart()) -->
+      <div id="examSignInOverlay" class="hidden" style="position:absolute;inset:0;background:rgba(15,23,42,.7);display:flex;align-items:center;justify-content:center;z-index:100;border-radius:inherit">
+        <div style="background:#fff;border-radius:20px;padding:28px 32px;text-align:center;max-width:340px;width:90%;box-shadow:0 20px 60px rgba(0,0,0,.35)">
+          <p style="font-weight:700;font-size:17px;margin:0 0 6px;color:#0f172a">Sign in to start</p>
+          <p style="font-size:13px;color:#64748b;margin:0 0 18px">Use your company Google account</p>
+          <div id="gbtnOverlay" style="display:flex;justify-content:center;min-height:48px"></div>
+          <button onclick="document.getElementById(''examSignInOverlay'').classList.add(''hidden'')" style="margin-top:12px;font-size:13px;color:#64748b;background:none;border:none;cursor:pointer">Cancel</button>
+        </div>
+      </div>'
+
+# Find the closing </section> of screenExam — it's the first one after id="screenExam"
+$examSecStart = $app.IndexOf('id="screenExam"')
+$examSecClose = $app.IndexOf('</section>', $examSecStart)
+if ($examSecClose -gt $examSecStart) {
+    $app = $app.Substring(0, $examSecClose) + $overlayHtml + "`n" + $app.Substring($examSecClose)
+    Write-Host "  [build] Injected sign-in overlay into #screenExam"
+} else {
+    Write-Host "  [build] WARNING: could not find #screenExam closing tag"
+}
+
+# ── Patch render() in exam JS: remove 'signin' from view list ────────────────
+# The views array in render(): ['signin','loading','blocked','notInList','donePassed','exam','result']
+$examJs = $examJs.Replace(
+    "    ['signin', 'loading', 'blocked', 'notInList', 'donePassed', 'exam', 'result'].forEach((id) => {",
+    "    ['loading', 'blocked', 'notInList', 'donePassed', 'exam', 'result'].forEach((id) => {"
+)
+# Remove the signin render block
+$examJs = $examJs -replace "(?s)    \} else if \(view === 'signin'\) \{[^}]+\}", ''
+
 # ── Inject exam screen HTML before </main> ────────────────────────────────────
 $app = $app.Replace('</main>', $scr + [System.Environment]::NewLine + '</main>')
 
@@ -282,11 +314,11 @@ $oldSignInFns = @'
 '@
 $newSignInFns = @'
   // ===================================================================
-  // SIGN IN — Google Identity Services renderButton (no popup blocker)
-  // Renders Google's own button; click is handled entirely by GIS/Google
-  // so Chrome never treats it as an unsolicited popup.
+  // SIGN IN — GIS renderButton inside a lightweight overlay
+  // Triggered by "Start the exam" button on the exam info screen.
+  // No separate sign-in screen; overlay appears on top of current screen.
   // ===================================================================
-  function gisRender() {
+  function gisRender(containerId) {
     if (!window.google || !window.google.accounts || !window.google.accounts.id) return;
     google.accounts.id.initialize({
       client_id: CLIENT_ID,
@@ -294,7 +326,7 @@ $newSignInFns = @'
       ux_mode: 'popup',
       auto_select: false,
     });
-    var wrap = $('gbtnWrap');
+    var wrap = document.getElementById(containerId || 'gbtnOverlay');
     if (wrap) {
       wrap.innerHTML = '';
       google.accounts.id.renderButton(wrap, {
@@ -308,31 +340,52 @@ $newSignInFns = @'
     }
   }
 
-  async function onGisCredential(response) {
-    if (!response || !response.credential) {
-      signInError = 'signInFailed'; render(); return;
+  // Called by Start the exam button (onclick="window.examStart()")
+  window.examStart = function() {
+    // Show sign-in overlay on the exam info screen
+    var overlay = document.getElementById('examSignInOverlay');
+    if (overlay) overlay.classList.remove('hidden');
+    if (window.google && window.google.accounts && window.google.accounts.id) {
+      gisRender('gbtnOverlay');
+    } else {
+      var t = setInterval(function() {
+        if (window.google && window.google.accounts && window.google.accounts.id) {
+          clearInterval(t); gisRender('gbtnOverlay');
+        }
+      }, 100);
     }
-    view = 'loading'; signInError = ''; render();
+  };
+
+  async function onGisCredential(response) {
+    // Hide overlay
+    var overlay = document.getElementById('examSignInOverlay');
+    if (overlay) overlay.classList.add('hidden');
+    if (!response || !response.credential) {
+      return;
+    }
+    // Navigate to exam take screen and show loading
+    window.showScreen('examtake', true);
+    view = 'loading'; render();
     try {
       const r = await api({ action: 'start', idToken: response.credential });
       if (!r || !r.ok) throw new Error((r && r.error) || 'NO_REPLY');
       handleStart(r);
     } catch (err) {
       console.error('GIS error:', err);
-      signInError = 'signInFailed'; view = 'signin'; render();
+      // Go back to exam info screen
+      window.showScreen('exam', false);
     }
   }
 
   function switchAccount() {
-    session = null; signInError = ''; view = 'signin';
+    session = null; view = 'loading';
     if (window.google && window.google.accounts) {
       google.accounts.id.disableAutoSelect();
     }
-    render();
-    setTimeout(gisRender, 50);
+    window.examStart();
   }
 
-  // Dummy stopPolling — kept for safety
+  // Dummy stopPolling
   function stopPolling() {}
 '@
 # Remove popup/polling sign-in functions by index surgery.
@@ -373,14 +426,13 @@ $examJs = $examJs.Replace(
 $examJs = $examJs -replace '(?m)^  let hsId = null;.*$', ''
 
 $jsPost = '
-  // examInit is called by showScreen(''examtake'', ...) in the app
+  // examInit: called when examtake screen becomes active
+  // Just syncs lang and populates language buttons — no sign-in here
   window.examInit = function () {
-    // Sync language from localStorage
     try {
       var stored = localStorage.getItem(''mh_lang'');
       if (stored && LANGUAGES.some(function(l){ return l.code === stored; })) lang = stored;
     } catch(e) {}
-    // Populate exam language buttons (once)
     var el = document.getElementById(''examLangs'');
     if (el && !el.children.length) {
       LANGUAGES.forEach(function(l) {
@@ -395,17 +447,6 @@ $jsPost = '
       });
     }
     render();
-    // Render GIS button — if library already loaded do it now, else wait
-    if (window.google && window.google.accounts && window.google.accounts.id) {
-      gisRender();
-    } else {
-      var t = setInterval(function() {
-        if (window.google && window.google.accounts && window.google.accounts.id) {
-          clearInterval(t);
-          gisRender();
-        }
-      }, 100);
-    }
   };
 
 }());
@@ -418,14 +459,16 @@ $app = $app.Replace('</body>', $examJsBlock + '</body>')
 $checks = @(
     @{ label='EXAM_URL cleared';              pass=$app.Contains("window.EXAM_URL = '';") },
     @{ label='GIS script tag added';          pass=$app.Contains('accounts.google.com/gsi/client') },
-    @{ label='examStartLink is button';       pass=$app.Contains('<button type="button" id="examStartLink"') },
+    @{ label='examStartLink calls examStart'; pass=$app.Contains('onclick="window.examStart()"') },
     @{ label='examtake in showScreen';        pass=$app.Contains("const inExamTake = name === 'examtake'") },
     @{ label='showScreen exposed to window';  pass=$app.Contains('window.showScreen = showScreen') },
-    @{ label='updateExamLink is no-op';       pass=(-not $app.Contains("examLink.setAttribute('aria-disabled'")) },
-    @{ label='screenExamTake injected';       pass=$app.Contains('id="screenExamTake"') },
-    @{ label='gbtnWrap for GIS button';       pass=$app.Contains('id="gbtnWrap"') },
-    @{ label='gisRender function';            pass=$app.Contains('function gisRender()') },
+    @{ label='sign-in overlay injected';      pass=$app.Contains('id="examSignInOverlay"') },
+    @{ label='gbtnOverlay div';               pass=$app.Contains('id="gbtnOverlay"') },
+    @{ label='examStart exported';            pass=$app.Contains('window.examStart') },
+    @{ label='gisRender function';            pass=$app.Contains('function gisRender(') },
     @{ label='onGisCredential callback';      pass=$app.Contains('function onGisCredential') },
+    @{ label='screenExamTake injected';       pass=$app.Contains('id="screenExamTake"') },
+    @{ label='no signin card in examtake';    pass=(-not $app.Contains('id="signin"')) },
     @{ label='examInit exported';             pass=$app.Contains('window.examInit') },
     @{ label='exam CSS injected';             pass=$app.Contains('.hidden { display:none !important; }') }
 )

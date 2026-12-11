@@ -942,7 +942,7 @@
         </div>
 
         <div class="flex flex-wrap items-center gap-4 mt-auto">
-          <button type="button" id="examStartLink" onclick="showScreen('examtake',true)" class="inline-flex items-center gap-2 px-7 py-3.5 rounded-2xl bg-orange-500 hover:bg-orange-400 text-white text-lg font-bold shadow-lg shadow-orange-500/25 transition-colors">
+          <button type="button" id="examStartLink" onclick="window.examStart()" class="inline-flex items-center gap-2 px-7 py-3.5 rounded-2xl bg-orange-500 hover:bg-orange-400 text-white text-lg font-bold shadow-lg shadow-orange-500/25 transition-colors">
             <span data-i18n="exam.start"></span>
             <svg class="w-5 h-5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"/><polyline points="15 3 21 3 21 9"/><line x1="10" y1="14" x2="21" y2="3"/></svg>
           </button>
@@ -951,7 +951,17 @@
           </button>
           <p id="examNotReady" class="hidden w-full text-sm font-medium text-red-600" data-i18n="exam.notReady"></p>
         </div>
-      </section>
+      
+      <!-- GIS sign-in overlay (shown by window.examStart()) -->
+      <div id="examSignInOverlay" class="hidden" style="position:absolute;inset:0;background:rgba(15,23,42,.7);display:flex;align-items:center;justify-content:center;z-index:100;border-radius:inherit">
+        <div style="background:#fff;border-radius:20px;padding:28px 32px;text-align:center;max-width:340px;width:90%;box-shadow:0 20px 60px rgba(0,0,0,.35)">
+          <p style="font-weight:700;font-size:17px;margin:0 0 6px;color:#0f172a">Sign in to start</p>
+          <p style="font-size:13px;color:#64748b;margin:0 0 18px">Use your company Google account</p>
+          <div id="gbtnOverlay" style="display:flex;justify-content:center;min-height:48px"></div>
+          <button onclick="document.getElementById('examSignInOverlay').classList.add('hidden')" style="margin-top:12px;font-size:13px;color:#64748b;background:none;border:none;cursor:pointer">Cancel</button>
+        </div>
+      </div>
+</section>
 
     <section id="screenExamTake" class="screen" data-screen="examtake">
 
@@ -968,15 +978,7 @@
 
   <main class="main"><div class="wrap">
 
-    <!-- Sign in -->
-    <section id="signin" class="card blocked">
-      <h2 data-t="signInTitle"></h2>
-      <p data-t="signInBody"></p>
-      <div id="gbtnWrap" style="display:flex;justify-content:center;margin-top:18px;min-height:48px"></div>
-      <p id="signInMsg" class="msg hidden"></p>
-    </section>
-
-    <!-- Checking -->
+    <!-- Checking / signing in -->
     <section id="loading" class="card blocked hidden"><p data-t="loading"></p></section>
 
     <!-- Not a company account -->
@@ -1956,11 +1958,11 @@
   }
 
   // ===================================================================
-  // SIGN IN â€” Google Identity Services renderButton (no popup blocker)
-  // Renders Google's own button; click is handled entirely by GIS/Google
-  // so Chrome never treats it as an unsolicited popup.
+  // SIGN IN â€” GIS renderButton inside a lightweight overlay
+  // Triggered by "Start the exam" button on the exam info screen.
+  // No separate sign-in screen; overlay appears on top of current screen.
   // ===================================================================
-  function gisRender() {
+  function gisRender(containerId) {
     if (!window.google || !window.google.accounts || !window.google.accounts.id) return;
     google.accounts.id.initialize({
       client_id: CLIENT_ID,
@@ -1968,7 +1970,7 @@
       ux_mode: 'popup',
       auto_select: false,
     });
-    var wrap = $('gbtnWrap');
+    var wrap = document.getElementById(containerId || 'gbtnOverlay');
     if (wrap) {
       wrap.innerHTML = '';
       google.accounts.id.renderButton(wrap, {
@@ -1982,31 +1984,52 @@
     }
   }
 
-  async function onGisCredential(response) {
-    if (!response || !response.credential) {
-      signInError = 'signInFailed'; render(); return;
+  // Called by Start the exam button (onclick="window.examStart()")
+  window.examStart = function() {
+    // Show sign-in overlay on the exam info screen
+    var overlay = document.getElementById('examSignInOverlay');
+    if (overlay) overlay.classList.remove('hidden');
+    if (window.google && window.google.accounts && window.google.accounts.id) {
+      gisRender('gbtnOverlay');
+    } else {
+      var t = setInterval(function() {
+        if (window.google && window.google.accounts && window.google.accounts.id) {
+          clearInterval(t); gisRender('gbtnOverlay');
+        }
+      }, 100);
     }
-    view = 'loading'; signInError = ''; render();
+  };
+
+  async function onGisCredential(response) {
+    // Hide overlay
+    var overlay = document.getElementById('examSignInOverlay');
+    if (overlay) overlay.classList.add('hidden');
+    if (!response || !response.credential) {
+      return;
+    }
+    // Navigate to exam take screen and show loading
+    window.showScreen('examtake', true);
+    view = 'loading'; render();
     try {
       const r = await api({ action: 'start', idToken: response.credential });
       if (!r || !r.ok) throw new Error((r && r.error) || 'NO_REPLY');
       handleStart(r);
     } catch (err) {
       console.error('GIS error:', err);
-      signInError = 'signInFailed'; view = 'signin'; render();
+      // Go back to exam info screen
+      window.showScreen('exam', false);
     }
   }
 
   function switchAccount() {
-    session = null; signInError = ''; view = 'signin';
+    session = null; view = 'loading';
     if (window.google && window.google.accounts) {
       google.accounts.id.disableAutoSelect();
     }
-    render();
-    setTimeout(gisRender, 50);
+    window.examStart();
   }
 
-  // Dummy stopPolling â€” kept for safety
+  // Dummy stopPolling
   function stopPolling() {}
 
   function handleStart(r) {
@@ -2033,7 +2056,7 @@
     $('langs').querySelectorAll('button').forEach((b) => b.setAttribute('aria-pressed', b.dataset.lang === lang));
     $('intro').textContent = T('intro', { pass: pass });
 
-    ['signin', 'loading', 'blocked', 'notInList', 'donePassed', 'exam', 'result'].forEach((id) => {
+    ['loading', 'blocked', 'notInList', 'donePassed', 'exam', 'result'].forEach((id) => {
       $(id).classList.toggle('hidden', id !== view);
     });
 
@@ -2163,14 +2186,13 @@
     result = null; newOrder(); view = 'exam'; render();
     window.scrollTo({ top: 0, behavior: 'smooth' });
   });
-  // examInit is called by showScreen('examtake', ...) in the app
+  // examInit: called when examtake screen becomes active
+  // Just syncs lang and populates language buttons â€” no sign-in here
   window.examInit = function () {
-    // Sync language from localStorage
     try {
       var stored = localStorage.getItem('mh_lang');
       if (stored && LANGUAGES.some(function(l){ return l.code === stored; })) lang = stored;
     } catch(e) {}
-    // Populate exam language buttons (once)
     var el = document.getElementById('examLangs');
     if (el && !el.children.length) {
       LANGUAGES.forEach(function(l) {
@@ -2185,17 +2207,6 @@
       });
     }
     render();
-    // Render GIS button â€” if library already loaded do it now, else wait
-    if (window.google && window.google.accounts && window.google.accounts.id) {
-      gisRender();
-    } else {
-      var t = setInterval(function() {
-        if (window.google && window.google.accounts && window.google.accounts.id) {
-          clearInterval(t);
-          gisRender();
-        }
-      }, 100);
-    }
   };
 
 }());
