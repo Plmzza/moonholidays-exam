@@ -10,9 +10,6 @@
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700;800&family=Noto+Sans+Thai:wght@300;400;500;600;700;800&family=Noto+Sans+Hebrew:wght@300;400;500;600;700;800&display=swap" rel="stylesheet" />
 
-  <!-- Google Identity Services -->
-  <script src="https://accounts.google.com/gsi/client" async defer></script>
-
   <!-- Tailwind CSS -->
   <script src="https://cdn.tailwindcss.com"></script>
   <script>
@@ -1956,89 +1953,58 @@
   }
 
   // ===================================================================
-  // SIGN IN â€” Google Identity Services (prompt() on button click)
+  // SIGN IN â€” OAuth popup (window.open in direct click handler = never blocked)
   // ===================================================================
-  let gisInitialized = false;
 
-  function gisInit() {
-    if (!window.google || !window.google.accounts) return;
-    google.accounts.id.initialize({
-      client_id: CLIENT_ID,
-      callback: onGisSignIn,
-      auto_select: false,
-      cancel_on_tap_outside: true,
-    });
-    gisInitialized = true;
-  }
 
-  function gisSignIn() {
-    // Initialize if not done yet
-    if (!gisInitialized) gisInit();
-    if (!gisInitialized) { signInError = 'notConfigured'; render(); return; }
-    google.accounts.id.prompt(function(notification) {
-      // prompt() was suppressed or dismissed without sign-in
-      if (notification.isNotDisplayed() || notification.isSkippedMoment()) {
-        // Fall back to OAuth redirect in the same tab
-        const clientId = CLIENT_ID;
-        const redirectUri = API_URL;
-        const hsId = Array.from(crypto.getRandomValues(new Uint8Array(16)),
-          function(b) { return b.toString(16).padStart(2,'0'); }).join('');
-        const url = 'https://accounts.google.com/o/oauth2/v2/auth'
-          + '?client_id=' + encodeURIComponent(clientId)
-          + '&redirect_uri=' + encodeURIComponent(redirectUri)
-          + '&response_type=code'
-          + '&scope=openid%20email'
-          + '&state=' + encodeURIComponent(hsId)
-          + '&prompt=select_account'
-          + '&access_type=online';
-        // Open popup (same as before, works on Vercel without FedCM block)
-        const popup = window.open(url, 'mh_signin', 'width=600,height=700');
-        if (!popup || popup.closed) {
-          signInError = 'popupBlocked'; render(); return;
-        }
-        view = 'loading'; render();
-        // Poll for result
-        let attempts = 0;
-        const timer = setInterval(async function() {
-          attempts++;
-          if (attempts > 200) { clearInterval(timer); signInError = 'signInFailed'; view = 'signin'; render(); return; }
-          try {
-            const r = await api({ action: 'poll', hs: hsId });
-            if (!r || !r.ok) throw new Error((r && r.error) || 'ERR');
-            if (r.waiting) return;
-            clearInterval(timer);
-            handleStart(r);
-          } catch(e) { clearInterval(timer); signInError = 'signInFailed'; view = 'signin'; render(); }
-        }, 1500);
+  function signIn() {
+    signInError = '';
+    stopPolling();
+    // Generate handshake ID
+    const hsId = Array.from(crypto.getRandomValues(new Uint8Array(16)),
+      function(b) { return b.toString(16).padStart(2, '0'); }).join('');
+    const signInUrl = API_URL + '?page=signin&hs=' + encodeURIComponent(hsId) + '&lang=' + encodeURIComponent(lang);
+    // Open popup SYNCHRONOUSLY in the click handler â€” Chrome never blocks this
+    const popup = window.open(signInUrl, 'mh_signin', 'width=520,height=640,left=200,top=100');
+    if (!popup || popup.closed || typeof popup.closed === 'undefined') {
+      signInError = 'popupBlocked';
+      render();
+      return;
+    }
+    view = 'loading';
+    render();
+    // Poll the backend until sign-in completes
+    let attempts = 0;
+    pollTimer = setInterval(async function() {
+      attempts++;
+      if (attempts > 200) {   // 5 minutes max
+        stopPolling();
+        signInError = 'signInFailed'; view = 'signin'; render();
+        return;
       }
-    });
+      try {
+        const r = await api({ action: 'poll', hs: hsId });
+        if (!r || !r.ok) throw new Error((r && r.error) || 'POLL_ERROR');
+        if (r.waiting) return;
+        stopPolling();
+        handleStart(r);
+      } catch (err) {
+        stopPolling();
+        signInError = 'signInFailed'; view = 'signin'; render();
+      }
+    }, 1500);
   }
 
-  async function onGisSignIn(response) {
-    if (!response || !response.credential) {
-      signInError = 'signInFailed'; render(); return;
-    }
-    view = 'loading'; signInError = ''; render();
-    try {
-      const r = await api({ action: 'start', idToken: response.credential });
-      if (!r || !r.ok) throw new Error((r && r.error) || 'NO_REPLY');
-      handleStart(r);
-    } catch (err) {
-      console.error('GIS sign-in error:', err);
-      signInError = 'signInFailed'; view = 'signin'; render();
-    }
+  function stopPolling() {
+    if (pollTimer) { clearInterval(pollTimer); pollTimer = null; }
   }
 
   function switchAccount() {
+    stopPolling();
     session = null; signInError = ''; view = 'signin';
-    if (window.google && window.google.accounts) {
-      google.accounts.id.disableAutoSelect();
-    }
     render();
+    setTimeout(signIn, 50);
   }
-
-  // Dummy stopPolling for any remaining references
-  function stopPolling() {}
 
   function handleStart(r) {
     session = r;
@@ -2215,19 +2181,11 @@
         el.appendChild(b);
       });
     }
-    // Wire sign-in button
+    // Wire sign-in button (once)
     var sigBtn = document.getElementById('signInBtn');
-    if (sigBtn && !sigBtn._gisWired) {
-      sigBtn._gisWired = true;
-      sigBtn.addEventListener('click', gisSignIn);
-    }
-    // Pre-initialize GIS so it is ready when user clicks
-    if (window.google && window.google.accounts) {
-      gisInit();
-    } else {
-      var t = setInterval(function() {
-        if (window.google && window.google.accounts) { clearInterval(t); gisInit(); }
-      }, 100);
+    if (sigBtn && !sigBtn._wired) {
+      sigBtn._wired = true;
+      sigBtn.addEventListener('click', signIn);
     }
     render();
   };
