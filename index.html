@@ -1954,13 +1954,15 @@
   }
 
   // ===================================================================
-  // SIGN IN â€” direct OAuth redirect from Vercel, bypassing Apps Script entry
-  // examStart() builds the Google OAuth URL itself and redirects there.
-  // Google then redirects to EXEC_URL (clean, no /u/1/) with code+state.
-  // Apps Script exchanges the code and redirects back to Vercel?session=<hs>
+  // SIGN IN â€” Vercel is the OAuth redirect_uri
+  // 1. examStart() builds Google OAuth URL with redirect_uri=Vercel
+  // 2. Google redirects back to Vercel with ?code=...&state=<hs>
+  // 3. Vercel page sends {action:'exchange', code, hs} to Apps Script doPost
+  // 4. Apps Script exchanges code, verifies email, returns session data
+  // No Apps Script redirect needed at all.
   // ===================================================================
   const OAUTH_CLIENT_ID = '99286904229-7pl4rkrm09trukoslosc7iogr5vuuj44.apps.googleusercontent.com';
-  const OAUTH_REDIRECT_URI = 'https://script.google.com/macros/s/AKfycbys6WbjEgTJUZmMaj8jCpPONERBN28NQTeLEleYHk86WVQmgC8Zm5W9U6-M97uMrkC3/exec';
+  const OAUTH_REDIRECT_URI = 'https://moonholidays-exam.vercel.app';
 
   function generateHsId() {
     return Array.from(crypto.getRandomValues(new Uint8Array(16)),
@@ -1971,7 +1973,6 @@
   window.examStart = function() {
     var hsId = generateHsId();
     try { sessionStorage.setItem('mh_hs', hsId); } catch(e) {}
-    // Build Google OAuth URL directly â€” no Apps Script entry point, so Chrome cannot inject /u/1/
     var authUrl = 'https://accounts.google.com/o/oauth2/v2/auth' +
       '?client_id=' + encodeURIComponent(OAUTH_CLIENT_ID) +
       '&redirect_uri=' + encodeURIComponent(OAUTH_REDIRECT_URI) +
@@ -1983,29 +1984,24 @@
     window.location.href = authUrl;
   };
 
-  // On page load: check if we just returned from OAuth redirect (?session=<hs>)
-  (function checkSessionReturn() {
+  // On page load: check if Google just redirected back with ?code=&state=
+  (function checkOAuthReturn() {
     var params = new URLSearchParams(window.location.search);
-    var hs = params.get('session');
-    if (!hs) return;
-    // Clean URL without reloading
+    var code = params.get('code');
+    var hs   = params.get('state');
+    if (!code || !hs) return;
+    // Clean URL immediately
     history.replaceState(null, '', window.location.pathname);
-    // Navigate to exam take screen and poll
+    // Navigate to exam take screen and show loading
     window.showScreen('examtake', true);
     view = 'loading'; render();
-    api({ action: 'poll', hs: hs }).then(function(r) {
-      if (!r) throw new Error('NO_REPLY');
-      if (r.waiting) throw new Error('SESSION_NOT_READY');
+    // Exchange code for session via Apps Script doPost
+    api({ action: 'exchange', code: code, hs: hs }).then(function(r) {
+      if (!r || !r.ok) throw new Error((r && r.error) || 'EXCHANGE_FAILED');
       handleStart(r);
     }).catch(function(err) {
-      console.error('Session poll error:', err);
-      // Retry once after 1.5s
-      setTimeout(function() {
-        api({ action: 'poll', hs: hs }).then(function(r) {
-          if (!r || r.waiting) { window.showScreen('exam', false); return; }
-          handleStart(r);
-        }).catch(function() { window.showScreen('exam', false); });
-      }, 1500);
+      console.error('OAuth exchange error:', err);
+      window.showScreen('exam', false);
     });
   })();
 
