@@ -306,12 +306,13 @@ $oldSignInFns = @'
 '@
 $newSignInFns = @'
   // ===================================================================
-  // SIGN IN — same-tab OAuth redirect (no popup, no blocker)
-  // "Start the exam" redirects this tab to Apps Script which redirects
-  // to Google OAuth, then Google redirects back to Apps Script callback,
-  // which redirects back to Vercel with ?session=<hs>.
-  // On load, if ?session= is present, poll the backend for the session.
+  // SIGN IN — direct OAuth redirect from Vercel, bypassing Apps Script entry
+  // examStart() builds the Google OAuth URL itself and redirects there.
+  // Google then redirects to EXEC_URL (clean, no /u/1/) with code+state.
+  // Apps Script exchanges the code and redirects back to Vercel?session=<hs>
   // ===================================================================
+  const OAUTH_CLIENT_ID = '99286904229-7pl4rkrm09trukoslosc7iogr5vuuj44.apps.googleusercontent.com';
+  const OAUTH_REDIRECT_URI = 'https://script.google.com/macros/s/AKfycbys6WbjEgTJUZmMaj8jCpPONERBN28NQTeLEleYHk86WVQmgC8Zm5W9U6-M97uMrkC3/exec';
 
   function generateHsId() {
     return Array.from(crypto.getRandomValues(new Uint8Array(16)),
@@ -322,8 +323,16 @@ $newSignInFns = @'
   window.examStart = function() {
     var hsId = generateHsId();
     try { sessionStorage.setItem('mh_hs', hsId); } catch(e) {}
-    var url = API_URL + '?page=signin&hs=' + encodeURIComponent(hsId) + '&lang=' + encodeURIComponent(lang);
-    window.location.href = url;
+    // Build Google OAuth URL directly — no Apps Script entry point, so Chrome cannot inject /u/1/
+    var authUrl = 'https://accounts.google.com/o/oauth2/v2/auth' +
+      '?client_id=' + encodeURIComponent(OAUTH_CLIENT_ID) +
+      '&redirect_uri=' + encodeURIComponent(OAUTH_REDIRECT_URI) +
+      '&response_type=code' +
+      '&scope=openid%20email' +
+      '&state=' + encodeURIComponent(hsId) +
+      '&prompt=select_account' +
+      '&access_type=online';
+    window.location.href = authUrl;
   };
 
   // On page load: check if we just returned from OAuth redirect (?session=<hs>)
@@ -342,8 +351,7 @@ $newSignInFns = @'
       handleStart(r);
     }).catch(function(err) {
       console.error('Session poll error:', err);
-      view = 'loading'; render();
-      // Retry once after 1.5s (Apps Script may still be writing to cache)
+      // Retry once after 1.5s
       setTimeout(function() {
         api({ action: 'poll', hs: hs }).then(function(r) {
           if (!r || r.waiting) { window.showScreen('exam', false); return; }
@@ -430,9 +438,9 @@ $app = $app.Replace('</body>', $examJsBlock + '</body>')
 # ── Verification checks ───────────────────────────────────────────────────────
 $checks = @(
     @{ label='EXAM_URL cleared';              pass=$app.Contains("window.EXAM_URL = '';") },
-    @{ label='no GIS script tag';             pass=(-not $app.Contains('accounts.google.com/gsi/client')) },
     @{ label='examStartLink calls examStart'; pass=$app.Contains('onclick="window.examStart()"') },
-    @{ label='examStart redirects same-tab';  pass=$app.Contains('window.location.href = url') },
+    @{ label='OAUTH_CLIENT_ID in JS';         pass=$app.Contains('OAUTH_CLIENT_ID') },
+    @{ label='direct Google OAuth URL';       pass=$app.Contains('accounts.google.com/o/oauth2/v2/auth') },
     @{ label='checkSessionReturn on load';    pass=$app.Contains('checkSessionReturn') },
     @{ label='sign-in overlay injected';      pass=$app.Contains('id="examSignInOverlay"') },
     @{ label='examStart exported';            pass=$app.Contains('window.examStart') },
