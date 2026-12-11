@@ -10,6 +10,9 @@
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700;800&family=Noto+Sans+Thai:wght@300;400;500;600;700;800&family=Noto+Sans+Hebrew:wght@300;400;500;600;700;800&display=swap" rel="stylesheet" />
 
+  <!-- Google Identity Services -->
+  <script src="https://accounts.google.com/gsi/client" async defer></script>
+
   <!-- Tailwind CSS -->
   <script src="https://cdn.tailwindcss.com"></script>
   <script>
@@ -969,7 +972,7 @@
     <section id="signin" class="card blocked">
       <h2 data-t="signInTitle"></h2>
       <p data-t="signInBody"></p>
-      <button type="button" class="btn" id="signInBtn" data-t="signInBtn"></button>
+      <div id="gbtnWrap" style="display:flex;justify-content:center;margin-top:14px;min-height:44px"></div>
       <p id="signInMsg" class="msg hidden"></p>
     </section>
 
@@ -1804,10 +1807,15 @@
     })();
   </script>
 
-<!-- Exam take screen JS (inline, popup+polling flow) -->
+<!-- Exam take screen JS (GIS direct sign-in, no popup) -->
 <script>
 (function () {
   'use strict';
+
+  // â”€â”€ Settings â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
+  const API_URL = 'https://script.google.com/macros/s/AKfycbys6WbjEgTJUZmMaj8jCpPONERBN28NQTeLEleYHk86WVQmgC8Zm5W9U6-M97uMrkC3/exec';
+  const CLIENT_ID = '99286904229-7pl4rkrm09trukoslosc7iogr5vuuj44.apps.googleusercontent.com';
+  const DOMAINS = ['moonholidays.com', 'moonholidaysthai.com', 'thaitours.co.il'];
 
 // ===================================================================
   // SETTINGS — API_URL is the Apps Script web app (/exec URL).
@@ -1815,8 +1823,8 @@
   // OAuth flow (accounts.google.com top-level) — Chrome FedCM never blocks it,
   // because no Google Identity Services code runs inside this embed iframe.
   // ===================================================================
-  const API_URL   = 'https://script.google.com/macros/s/AKfycbys6WbjEgTJUZmMaj8jCpPONERBN28NQTeLEleYHk86WVQmgC8Zm5W9U6-M97uMrkC3/exec';
-  const DOMAINS   = ['moonholidays.com', 'moonholidaysthai.com', 'thaitours.co.il'];
+
+
 
   // To add Hebrew: add { code:'he', label:'HE', dir:'rtl' } here and a "he" block in UI.
   const LANGUAGES = [
@@ -1907,8 +1915,8 @@
   let qOrder = [], optOrder = [];
   let result = null;
   let pass = 8;
-  let hsId = null;            // handshake ID for OAuth popup
-  let pollTimer = null;       // polling interval timer
+  // (hsId/pollTimer removed: GIS flow)
+
 
   const $ = (id) => { const m={langs:'examLangs',intro:'examIntro'}; return document.getElementById(m[id]||id); };
   const T = (key, vars) => {
@@ -1948,57 +1956,66 @@
   }
 
   // ===================================================================
-  // SIGN IN — Opens popup to Apps Script OAuth flow
+  // SIGN IN â€” Google Identity Services (direct, no popup)
   // ===================================================================
-  function signIn() {
-    signInError = '';
-    stopPolling();
-    // Generate random handshake ID (32 hex chars)
-    hsId = Array.from(crypto.getRandomValues(new Uint8Array(16)), b => b.toString(16).padStart(2,'0')).join('');
-    const signInUrl = API_URL + '?page=signin&hs=' + encodeURIComponent(hsId) + '&lang=' + encodeURIComponent(lang);
-    const popup = window.open(signInUrl, 'mh_signin', 'width=600,height=700');
-    if (!popup || popup.closed || typeof popup.closed === 'undefined') {
-      signInError = 'popupBlocked';
-      render();
-      return;
+  let gisReady = false;
+
+  function gisInit() {
+    if (gisReady || !window.google || !window.google.accounts) return;
+    gisReady = true;
+    google.accounts.id.initialize({
+      client_id: CLIENT_ID,
+      callback: onGisSignIn,
+      auto_select: false,
+      cancel_on_tap_outside: true,
+    });
+    // Render the official Google button into #gbtnWrap
+    const wrap = document.getElementById('gbtnWrap');
+    if (wrap && !wrap.children.length) {
+      google.accounts.id.renderButton(wrap, {
+        type: 'standard',
+        theme: 'outline',
+        size: 'large',
+        text: 'signin_with',
+        shape: 'pill',
+        logo_alignment: 'left',
+        width: 280,
+      });
     }
-    view = 'loading';
+  }
+
+  async function onGisSignIn(response) {
+    if (!response || !response.credential) {
+      signInError = 'signInFailed'; render(); return;
+    }
+    view = 'loading'; signInError = ''; render();
+    try {
+      const r = await api({ action: 'start', idToken: response.credential });
+      if (!r || !r.ok) throw new Error((r && r.error) || 'NO_REPLY');
+      handleStart(r);
+    } catch (err) {
+      signInError = 'signInFailed'; view = 'signin'; render();
+    }
+  }
+
+  function switchAccount() {
+    session = null; signInError = ''; view = 'signin';
+    // Revoke GIS session so the account picker shows again
+    if (window.google && window.google.accounts) {
+      google.accounts.id.disableAutoSelect();
+    }
     render();
-    startPolling();
+    // Re-render GIS button (it may have disappeared after sign-in)
+    setTimeout(function() {
+      const wrap = document.getElementById('gbtnWrap');
+      if (wrap) wrap.innerHTML = '';
+      gisReady = false;
+      if (window.google && window.google.accounts) gisInit();
+    }, 50);
   }
 
-  function startPolling() {
-    let attempts = 0;
-    const maxAttempts = 200;  // 200 × 1.5s = 5 minutes
-    pollTimer = setInterval(async () => {
-      attempts++;
-      if (attempts > maxAttempts) {
-        stopPolling();
-        signInError = 'signInFailed';
-        view = 'signin';
-        render();
-        return;
-      }
-      try {
-        const r = await api({ action: 'poll', hs: hsId });
-        if (!r || !r.ok) throw new Error((r && r.error) || 'POLL_ERROR');
-        if (r.waiting) return;  // keep polling
-        stopPolling();
-        handleStart(r);
-      } catch (err) {
-        console.error('Poll error:', err);
-        stopPolling();
-        signInError = 'signInFailed';
-        view = 'signin';
-        render();
-      }
-    }, 1500);
-  }
-
-  function stopPolling() {
-    if (pollTimer) clearInterval(pollTimer);
-    pollTimer = null;
-  }
+  // Dummy stopPolling for any remaining references
+  function stopPolling() {}
 
   function handleStart(r) {
     session = r;
@@ -2110,12 +2127,7 @@
   });
   if (LANGUAGES.length < 2) $('langs').style.display = 'none';
 
-  $('signInBtn').addEventListener('click', signIn);
-  $('switchBtn').addEventListener('click', () => {
-    stopPolling();
-    session = null; signInError = ''; view = 'signin'; render();
-    setTimeout(signIn, 100);
-  });
+  $('switchBtn').addEventListener('click', switchAccount);
 
   $('exam').addEventListener('submit', async (e) => {
     e.preventDefault();
@@ -2181,6 +2193,14 @@
       });
     }
     render();
+    // Init GIS if script already loaded, else wait for it
+    if (window.google && window.google.accounts) {
+      gisInit();
+    } else {
+      var t = setInterval(function() {
+        if (window.google && window.google.accounts) { clearInterval(t); gisInit(); }
+      }, 100);
+    }
   };
 
 }());

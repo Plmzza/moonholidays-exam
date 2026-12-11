@@ -20,7 +20,16 @@ $app = $app.Replace(
     'window.EXAM_URL = ''''; // exam is inline - see #screenExamTake'
 )
 
-# ── Patch 2: convert examStartLink <a> to <button> ──────────────────────────
+# ── Patch 1b: add GIS script tag before Tailwind ────────────────────────────
+$app = $app.Replace(
+    '  <!-- Tailwind CSS -->',
+    '  <!-- Google Identity Services -->
+  <script src="https://accounts.google.com/gsi/client" async defer></script>
+
+  <!-- Tailwind CSS -->'
+)
+
+
 $oldA = '<a id="examStartLink" href="#" target="_blank" rel="noopener" class="inline-flex items-center gap-2 px-7 py-3.5 rounded-2xl bg-orange-500 hover:bg-orange-400 text-white text-lg font-bold shadow-lg shadow-orange-500/25 transition-colors">'
 $newB = '<button type="button" id="examStartLink" onclick="showScreen(''examtake'',true)" class="inline-flex items-center gap-2 px-7 py-3.5 rounded-2xl bg-orange-500 hover:bg-orange-400 text-white text-lg font-bold shadow-lg shadow-orange-500/25 transition-colors">'
 $app = $app.Replace($oldA, $newB)
@@ -192,13 +201,186 @@ $examCssBlock = $cssPart1 + [System.Environment]::NewLine + $examCss + [System.E
 $app = $app.Replace('</head>', $examCssBlock + '</head>')
 
 # ── Inject exam JS before </body> ─────────────────────────────────────────────
+# GIS-based sign-in: google.accounts.id.initialize + renderButton
+# No popup, no polling. GIS calls onSignIn(response) with an ID token,
+# we POST {action:'start', idToken} to Apps Script A (examApi_start_ handles it).
 $jsPre = '
-<!-- Exam take screen JS (inline, popup+polling flow) -->
+<!-- Exam take screen JS (GIS direct sign-in, no popup) -->
 <script>
 (function () {
   ''use strict'';
 
+  // ── Settings ──────────────────────────────────────────────────────────────
+  const API_URL = ''https://script.google.com/macros/s/AKfycbys6WbjEgTJUZmMaj8jCpPONERBN28NQTeLEleYHk86WVQmgC8Zm5W9U6-M97uMrkC3/exec'';
+  const CLIENT_ID = ''99286904229-7pl4rkrm09trukoslosc7iogr5vuuj44.apps.googleusercontent.com'';
+  const DOMAINS = [''moonholidays.com'', ''moonholidaysthai.com'', ''thaitours.co.il''];
+
 '
+# Strip the top-level const declarations from the extracted exam JS
+# (API_URL, DOMAINS, LANGUAGES are already declared above)
+# We keep LANGUAGES from the exam script since it owns the exam UI strings.
+# But API_URL and DOMAINS conflict — remove them from $examJs.
+$examJs = $examJs -replace '(?m)^  const API_URL\s*=.*$', ''
+$examJs = $examJs -replace '(?m)^  const DOMAINS\s*=.*$', ''
+
+# Remove the popup/polling sign-in functions and replace with GIS flow.
+# We strip: signIn(), startPolling(), stopPolling()
+# and replace them with a GIS-based onSignIn callback + gisInit().
+$oldSignInFns = @'
+  // ===================================================================
+  // SIGN IN — Opens popup to Apps Script OAuth flow
+  // ===================================================================
+  function signIn() {
+    signInError = '';
+    stopPolling();
+    // Generate random handshake ID (32 hex chars)
+    hsId = Array.from(crypto.getRandomValues(new Uint8Array(16)), b => b.toString(16).padStart(2,'0')).join('');
+    const signInUrl = API_URL + '?page=signin&hs=' + encodeURIComponent(hsId) + '&lang=' + encodeURIComponent(lang);
+    const popup = window.open(signInUrl, 'mh_signin', 'width=600,height=700');
+    if (!popup || popup.closed || typeof popup.closed === 'undefined') {
+      signInError = 'popupBlocked';
+      render();
+      return;
+    }
+    view = 'loading';
+    render();
+    startPolling();
+  }
+
+  function startPolling() {
+    let attempts = 0;
+    const maxAttempts = 200;  // 200 × 1.5s = 5 minutes
+    pollTimer = setInterval(async () => {
+      attempts++;
+      if (attempts > maxAttempts) {
+        stopPolling();
+        signInError = 'signInFailed';
+        view = 'signin';
+        render();
+        return;
+      }
+      try {
+        const r = await api({ action: 'poll', hs: hsId });
+        if (!r || !r.ok) throw new Error((r && r.error) || 'POLL_ERROR');
+        if (r.waiting) return;  // keep polling
+        stopPolling();
+        handleStart(r);
+      } catch (err) {
+        console.error('Poll error:', err);
+        stopPolling();
+        signInError = 'signInFailed';
+        view = 'signin';
+        render();
+      }
+    }, 1500);
+  }
+
+  function stopPolling() {
+    if (pollTimer) clearInterval(pollTimer);
+    pollTimer = null;
+  }
+'@
+$newSignInFns = @'
+  // ===================================================================
+  // SIGN IN — Google Identity Services (direct, no popup)
+  // ===================================================================
+  let gisReady = false;
+
+  function gisInit() {
+    if (gisReady || !window.google || !window.google.accounts) return;
+    gisReady = true;
+    google.accounts.id.initialize({
+      client_id: CLIENT_ID,
+      callback: onGisSignIn,
+      auto_select: false,
+      cancel_on_tap_outside: true,
+    });
+    // Render the official Google button into #gbtnWrap
+    const wrap = document.getElementById('gbtnWrap');
+    if (wrap && !wrap.children.length) {
+      google.accounts.id.renderButton(wrap, {
+        type: 'standard',
+        theme: 'outline',
+        size: 'large',
+        text: 'signin_with',
+        shape: 'pill',
+        logo_alignment: 'left',
+        width: 280,
+      });
+    }
+  }
+
+  async function onGisSignIn(response) {
+    if (!response || !response.credential) {
+      signInError = 'signInFailed'; render(); return;
+    }
+    view = 'loading'; signInError = ''; render();
+    try {
+      const r = await api({ action: 'start', idToken: response.credential });
+      if (!r || !r.ok) throw new Error((r && r.error) || 'NO_REPLY');
+      handleStart(r);
+    } catch (err) {
+      signInError = 'signInFailed'; view = 'signin'; render();
+    }
+  }
+
+  function switchAccount() {
+    session = null; signInError = ''; view = 'signin';
+    // Revoke GIS session so the account picker shows again
+    if (window.google && window.google.accounts) {
+      google.accounts.id.disableAutoSelect();
+    }
+    render();
+    // Re-render GIS button (it may have disappeared after sign-in)
+    setTimeout(function() {
+      const wrap = document.getElementById('gbtnWrap');
+      if (wrap) wrap.innerHTML = '';
+      gisReady = false;
+      if (window.google && window.google.accounts) gisInit();
+    }, 50);
+  }
+
+  // Dummy stopPolling for any remaining references
+  function stopPolling() {}
+'@
+# Remove popup/polling sign-in functions by index surgery.
+# Find start of the SIGN IN comment block and end of stopPolling() closing brace.
+$signInStart = $examJs.IndexOf('  // ===================================================================
+  // SIGN IN')
+$stopPollingEnd = $examJs.IndexOf('  function stopPolling() {')
+# Find the closing } of stopPolling by scanning forward from its opening brace
+$bracePos = $examJs.IndexOf('{', $stopPollingEnd)
+$depth = 0
+$closePos = $bracePos
+for ($i = $bracePos; $i -lt $examJs.Length; $i++) {
+    if ($examJs[$i] -eq '{') { $depth++ }
+    elseif ($examJs[$i] -eq '}') { $depth--; if ($depth -eq 0) { $closePos = $i; break } }
+}
+if ($signInStart -ge 0 -and $closePos -gt $signInStart) {
+    $examJs = $examJs.Substring(0, $signInStart) + $newSignInFns + $examJs.Substring($closePos + 1)
+    Write-Host "  [build] Replaced sign-in functions OK"
+} else {
+    Write-Host "  [build] WARNING: could not locate sign-in functions to replace"
+}
+
+# Update the signInBtn click handler → no longer needed (GIS renders its own button)
+# Remove the signInBtn addEventListener line
+$examJs = $examJs -replace '(?m)^\s*\$\(''signInBtn''\)\.addEventListener\(''click'',\s*signIn\);\s*$', ''
+
+# Update switchBtn to call switchAccount()
+$examJs = $examJs.Replace(
+    '$(' + "'" + 'switchBtn' + "'" + ').addEventListener(' + "'" + 'click' + "'" + ', () => {
+    stopPolling();
+    session = null; signInError = ''''; view = ''signin''; render();
+    setTimeout(signIn, 100);
+  });',
+    '$(' + "'" + 'switchBtn' + "'" + ').addEventListener(' + "'" + 'click' + "'" + ', switchAccount);'
+)
+
+# Remove hsId and pollTimer state variables (no longer used)
+$examJs = $examJs -replace '(?m)^  let hsId = null;.*$', '  // (hsId/pollTimer removed: GIS flow)'
+$examJs = $examJs -replace '(?m)^  let pollTimer = null;.*$', ''
+
 $jsPost = '
   // examInit is called by showScreen(''examtake'', ...) in the app
   window.examInit = function () {
@@ -222,6 +404,14 @@ $jsPost = '
       });
     }
     render();
+    // Init GIS if script already loaded, else wait for it
+    if (window.google && window.google.accounts) {
+      gisInit();
+    } else {
+      var t = setInterval(function() {
+        if (window.google && window.google.accounts) { clearInterval(t); gisInit(); }
+      }, 100);
+    }
   };
 
 }());
@@ -233,12 +423,16 @@ $app = $app.Replace('</body>', $examJsBlock + '</body>')
 # ── Verification checks ───────────────────────────────────────────────────────
 $checks = @(
     @{ label='EXAM_URL cleared';              pass=$app.Contains("window.EXAM_URL = '';") },
+    @{ label='GIS script tag added';          pass=$app.Contains('accounts.google.com/gsi/client') },
     @{ label='examStartLink is button';       pass=$app.Contains('<button type="button" id="examStartLink"') },
     @{ label='examtake in showScreen';        pass=$app.Contains("const inExamTake = name === 'examtake'") },
     @{ label='showScreen exposed to window';  pass=$app.Contains('window.showScreen = showScreen') },
     @{ label='updateExamLink is no-op';       pass=(-not $app.Contains("examLink.setAttribute('aria-disabled'")) },
     @{ label='screenExamTake injected';       pass=$app.Contains('id="screenExamTake"') },
+    @{ label='gbtnWrap for GIS button';       pass=$app.Contains('id="gbtnWrap"') },
+    @{ label='GIS gisInit function';          pass=$app.Contains('function gisInit()') },
     @{ label='examInit exported';             pass=$app.Contains('window.examInit') },
+    @{ label='no popup signIn call';          pass=(-not $app.Contains('window.open(signInUrl')) },
     @{ label='exam CSS injected';             pass=$app.Contains('.hidden { display:none !important; }') }
 )
 $allOk = $true
