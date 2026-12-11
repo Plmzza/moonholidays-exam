@@ -969,7 +969,7 @@
     <section id="signin" class="card blocked">
       <h2 data-t="signInTitle"></h2>
       <p data-t="signInBody"></p>
-      <button type="button" class="btn" id="signInBtn" data-t="signInBtn"></button>
+      <button type="button" class="btn" id="signInBtn" onclick="signIn()" data-t="signInBtn"></button>
       <p id="signInMsg" class="msg hidden"></p>
     </section>
 
@@ -2158,7 +2158,6 @@
     result = null; newOrder(); view = 'exam'; render();
     window.scrollTo({ top: 0, behavior: 'smooth' });
   });
-  // examInit is called by showScreen('examtake', ...) in the app
   window.examInit = function () {
     // Sync language from localStorage (same key the app uses)
     try {
@@ -2179,14 +2178,11 @@
         el.appendChild(b);
       });
     }
-    // Wire sign-in button (once)
-    var sigBtn = document.getElementById('signInBtn');
-    if (sigBtn && !sigBtn._wired) {
-      sigBtn._wired = true;
-      sigBtn.addEventListener('click', signIn);
-    }
     render();
   };
+
+  // Expose signIn globally so onclick="signIn()" on the button works
+  window.signIn = signIn;
 
 }());
 </script>

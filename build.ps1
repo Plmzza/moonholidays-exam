@@ -364,7 +364,6 @@ $examJs = $examJs.Replace(
 $examJs = $examJs -replace '(?m)^  let hsId = null;.*$', ''
 
 $jsPost = '
-  // examInit is called by showScreen(''examtake'', ...) in the app
   window.examInit = function () {
     // Sync language from localStorage (same key the app uses)
     try {
@@ -385,14 +384,11 @@ $jsPost = '
         el.appendChild(b);
       });
     }
-    // Wire sign-in button (once)
-    var sigBtn = document.getElementById(''signInBtn'');
-    if (sigBtn && !sigBtn._wired) {
-      sigBtn._wired = true;
-      sigBtn.addEventListener(''click'', signIn);
-    }
     render();
   };
+
+  // Expose signIn globally so onclick="signIn()" on the button works
+  window.signIn = signIn;
 
 }());
 </script>
@@ -408,7 +404,7 @@ $checks = @(
     @{ label='showScreen exposed to window';  pass=$app.Contains('window.showScreen = showScreen') },
     @{ label='updateExamLink is no-op';       pass=(-not $app.Contains("examLink.setAttribute('aria-disabled'")) },
     @{ label='screenExamTake injected';       pass=$app.Contains('id="screenExamTake"') },
-    @{ label='signInBtn in exam screen';      pass=$app.Contains('id="signInBtn"') },
+    @{ label='signIn exposed globally';      pass=$app.Contains('window.signIn = signIn') },
     @{ label='signIn popup function';         pass=$app.Contains("function signIn()") },
     @{ label='pollTimer present';             pass=$app.Contains('pollTimer') },
     @{ label='examInit exported';             pass=$app.Contains('window.examInit') },
