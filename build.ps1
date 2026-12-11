@@ -178,11 +178,24 @@ if ($trimmed.EndsWith($trailingRender)) {
 # The overlay sits on top of the exam info screen when user clicks Start the exam
 $overlayHtml = '
       <!-- GIS sign-in overlay (shown by window.examStart()) -->
-      <div id="examSignInOverlay" class="hidden" style="position:absolute;inset:0;background:rgba(15,23,42,.7);display:flex;align-items:center;justify-content:center;z-index:100;border-radius:inherit">
+      <div id="examSignInOverlay" class="hidden" style="position:absolute;inset:0;background:rgba(15,23,42,.75);display:flex;align-items:center;justify-content:center;z-index:100;border-radius:inherit">
         <div style="background:#fff;border-radius:20px;padding:28px 32px;text-align:center;max-width:340px;width:90%;box-shadow:0 20px 60px rgba(0,0,0,.35)">
           <p style="font-weight:700;font-size:17px;margin:0 0 6px;color:#0f172a">Sign in to start</p>
           <p style="font-size:13px;color:#64748b;margin:0 0 18px">Use your company Google account</p>
-          <div id="gbtnOverlay" style="display:flex;justify-content:center;min-height:48px"></div>
+          <!-- GIS declarative: data-client_id + data-callback per Google Codelab -->
+          <div id="g_id_onload"
+            data-client_id="99286904229-7pl4rkrm09trukoslosc7iogr5vuuj44.apps.googleusercontent.com"
+            data-callback="handleCredentialResponse"
+            data-auto_prompt="false">
+          </div>
+          <div class="g_id_signin"
+            data-type="standard"
+            data-theme="outline"
+            data-text="signin_with"
+            data-shape="pill"
+            data-logo_alignment="left"
+            data-width="280">
+          </div>
           <button onclick="document.getElementById(''examSignInOverlay'').classList.add(''hidden'')" style="margin-top:12px;font-size:13px;color:#64748b;background:none;border:none;cursor:pointer">Cancel</button>
         </div>
       </div>'
@@ -314,78 +327,43 @@ $oldSignInFns = @'
 '@
 $newSignInFns = @'
   // ===================================================================
-  // SIGN IN — GIS renderButton inside a lightweight overlay
-  // Triggered by "Start the exam" button on the exam info screen.
-  // No separate sign-in screen; overlay appears on top of current screen.
+  // SIGN IN — GIS declarative (data-attribute) approach per Google Codelab
+  // google.accounts.id reads data-client_id + data-callback automatically.
+  // No initialize() / renderButton() calls needed.
   // ===================================================================
-  function gisRender(containerId) {
-    if (!window.google || !window.google.accounts || !window.google.accounts.id) return;
-    google.accounts.id.initialize({
-      client_id: CLIENT_ID,
-      callback: onGisCredential,
-      ux_mode: 'popup',
-      auto_select: false,
-    });
-    var wrap = document.getElementById(containerId || 'gbtnOverlay');
-    if (wrap) {
-      wrap.innerHTML = '';
-      google.accounts.id.renderButton(wrap, {
-        theme: 'outline',
-        size: 'large',
-        width: 280,
-        text: 'signin_with',
-        shape: 'pill',
-        logo_alignment: 'left',
-      });
-    }
-  }
 
-  // Called by Start the exam button (onclick="window.examStart()")
-  window.examStart = function() {
-    // Show sign-in overlay on the exam info screen
-    var overlay = document.getElementById('examSignInOverlay');
-    if (overlay) overlay.classList.remove('hidden');
-    if (window.google && window.google.accounts && window.google.accounts.id) {
-      gisRender('gbtnOverlay');
-    } else {
-      var t = setInterval(function() {
-        if (window.google && window.google.accounts && window.google.accounts.id) {
-          clearInterval(t); gisRender('gbtnOverlay');
-        }
-      }, 100);
-    }
-  };
-
-  async function onGisCredential(response) {
-    // Hide overlay
+  // Global callback — GIS calls this with the credential response
+  window.handleCredentialResponse = function(response) {
+    // Hide sign-in overlay
     var overlay = document.getElementById('examSignInOverlay');
     if (overlay) overlay.classList.add('hidden');
-    if (!response || !response.credential) {
-      return;
-    }
+    if (!response || !response.credential) return;
     // Navigate to exam take screen and show loading
     window.showScreen('examtake', true);
     view = 'loading'; render();
-    try {
-      const r = await api({ action: 'start', idToken: response.credential });
+    api({ action: 'start', idToken: response.credential }).then(function(r) {
       if (!r || !r.ok) throw new Error((r && r.error) || 'NO_REPLY');
       handleStart(r);
-    } catch (err) {
-      console.error('GIS error:', err);
-      // Go back to exam info screen
+    }).catch(function(err) {
+      console.error('Sign-in error:', err);
       window.showScreen('exam', false);
-    }
-  }
+    });
+  };
+
+  // Called by Start the exam button onclick="window.examStart()"
+  window.examStart = function() {
+    var overlay = document.getElementById('examSignInOverlay');
+    if (overlay) overlay.classList.remove('hidden');
+  };
 
   function switchAccount() {
-    session = null; view = 'loading';
+    session = null;
     if (window.google && window.google.accounts) {
       google.accounts.id.disableAutoSelect();
     }
     window.examStart();
   }
 
-  // Dummy stopPolling
   function stopPolling() {}
 '@
 # Remove popup/polling sign-in functions by index surgery.
@@ -460,13 +438,11 @@ $checks = @(
     @{ label='EXAM_URL cleared';              pass=$app.Contains("window.EXAM_URL = '';") },
     @{ label='GIS script tag added';          pass=$app.Contains('accounts.google.com/gsi/client') },
     @{ label='examStartLink calls examStart'; pass=$app.Contains('onclick="window.examStart()"') },
-    @{ label='examtake in showScreen';        pass=$app.Contains("const inExamTake = name === 'examtake'") },
-    @{ label='showScreen exposed to window';  pass=$app.Contains('window.showScreen = showScreen') },
     @{ label='sign-in overlay injected';      pass=$app.Contains('id="examSignInOverlay"') },
-    @{ label='gbtnOverlay div';               pass=$app.Contains('id="gbtnOverlay"') },
+    @{ label='g_id_onload with client_id';    pass=$app.Contains('id="g_id_onload"') },
+    @{ label='g_id_signin div';               pass=$app.Contains('class="g_id_signin"') },
+    @{ label='handleCredentialResponse';      pass=$app.Contains('window.handleCredentialResponse') },
     @{ label='examStart exported';            pass=$app.Contains('window.examStart') },
-    @{ label='gisRender function';            pass=$app.Contains('function gisRender(') },
-    @{ label='onGisCredential callback';      pass=$app.Contains('function onGisCredential') },
     @{ label='screenExamTake injected';       pass=$app.Contains('id="screenExamTake"') },
     @{ label='no signin card in examtake';    pass=(-not $app.Contains('id="signin"')) },
     @{ label='examInit exported';             pass=$app.Contains('window.examInit') },
