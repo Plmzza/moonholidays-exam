@@ -277,8 +277,6 @@ $newSignInFns = @'
   // ===================================================================
   // SIGN IN — OAuth popup (window.open in direct click handler = never blocked)
   // ===================================================================
-  let pollTimer = null;
-
   function signIn() {
     signInError = '';
     stopPolling();
@@ -362,9 +360,8 @@ $examJs = $examJs.Replace(
     '$(' + "'" + 'switchBtn' + "'" + ').addEventListener(' + "'" + 'click' + "'" + ', switchAccount);'
 )
 
-# Remove hsId and pollTimer state variables (no longer used)
-$examJs = $examJs -replace '(?m)^  let hsId = null;.*$', '  // (hsId/pollTimer removed: GIS flow)'
-$examJs = $examJs -replace '(?m)^  let pollTimer = null;.*$', ''
+# Remove hsId state variable only (pollTimer is kept — still used by signIn())
+$examJs = $examJs -replace '(?m)^  let hsId = null;.*$', ''
 
 $jsPost = '
   // examInit is called by showScreen(''examtake'', ...) in the app

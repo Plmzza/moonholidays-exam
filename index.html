@@ -1912,8 +1912,8 @@
   let qOrder = [], optOrder = [];
   let result = null;
   let pass = 8;
-  // (hsId/pollTimer removed: GIS flow)
 
+  let pollTimer = null;       // polling interval timer
 
   const $ = (id) => { const m={langs:'examLangs',intro:'examIntro'}; return document.getElementById(m[id]||id); };
   const T = (key, vars) => {
@@ -1955,8 +1955,6 @@
   // ===================================================================
   // SIGN IN â€” OAuth popup (window.open in direct click handler = never blocked)
   // ===================================================================
-
-
   function signIn() {
     signInError = '';
     stopPolling();
