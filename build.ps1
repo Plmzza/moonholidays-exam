@@ -20,7 +20,14 @@ $app = $app.Replace(
     'window.EXAM_URL = ''''; // exam is inline - see #screenExamTake'
 )
 
-# (GIS script tag not needed — using OAuth popup flow directly)
+# ── Patch 1b: add GIS script tag before Tailwind ────────────────────────────
+$app = $app.Replace(
+    '  <!-- Tailwind CSS -->',
+    '  <!-- Google Identity Services -->
+  <script src="https://accounts.google.com/gsi/client" async defer></script>
+
+  <!-- Tailwind CSS -->'
+)
 
 
 $oldA = '<a id="examStartLink" href="#" target="_blank" rel="noopener" class="inline-flex items-center gap-2 px-7 py-3.5 rounded-2xl bg-orange-500 hover:bg-orange-400 text-white text-lg font-bold shadow-lg shadow-orange-500/25 transition-colors">'
@@ -275,56 +282,58 @@ $oldSignInFns = @'
 '@
 $newSignInFns = @'
   // ===================================================================
-  // SIGN IN — OAuth popup (window.open in direct click handler = never blocked)
+  // SIGN IN — Google Identity Services renderButton (no popup blocker)
+  // Renders Google's own button; click is handled entirely by GIS/Google
+  // so Chrome never treats it as an unsolicited popup.
   // ===================================================================
-  function signIn() {
-    signInError = '';
-    stopPolling();
-    // Generate handshake ID
-    const hsId = Array.from(crypto.getRandomValues(new Uint8Array(16)),
-      function(b) { return b.toString(16).padStart(2, '0'); }).join('');
-    const signInUrl = API_URL + '?page=signin&hs=' + encodeURIComponent(hsId) + '&lang=' + encodeURIComponent(lang);
-    // Open popup SYNCHRONOUSLY in the click handler — Chrome never blocks this
-    const popup = window.open(signInUrl, 'mh_signin', 'width=520,height=640,left=200,top=100');
-    if (!popup || popup.closed || typeof popup.closed === 'undefined') {
-      signInError = 'popupBlocked';
-      render();
-      return;
+  function gisRender() {
+    if (!window.google || !window.google.accounts || !window.google.accounts.id) return;
+    google.accounts.id.initialize({
+      client_id: CLIENT_ID,
+      callback: onGisCredential,
+      ux_mode: 'popup',
+      auto_select: false,
+    });
+    var wrap = $('gbtnWrap');
+    if (wrap) {
+      wrap.innerHTML = '';
+      google.accounts.id.renderButton(wrap, {
+        theme: 'outline',
+        size: 'large',
+        width: 280,
+        text: 'signin_with',
+        shape: 'pill',
+        logo_alignment: 'left',
+      });
     }
-    view = 'loading';
-    render();
-    // Poll the backend until sign-in completes
-    let attempts = 0;
-    pollTimer = setInterval(async function() {
-      attempts++;
-      if (attempts > 200) {   // 5 minutes max
-        stopPolling();
-        signInError = 'signInFailed'; view = 'signin'; render();
-        return;
-      }
-      try {
-        const r = await api({ action: 'poll', hs: hsId });
-        if (!r || !r.ok) throw new Error((r && r.error) || 'POLL_ERROR');
-        if (r.waiting) return;
-        stopPolling();
-        handleStart(r);
-      } catch (err) {
-        stopPolling();
-        signInError = 'signInFailed'; view = 'signin'; render();
-      }
-    }, 1500);
   }
 
-  function stopPolling() {
-    if (pollTimer) { clearInterval(pollTimer); pollTimer = null; }
+  async function onGisCredential(response) {
+    if (!response || !response.credential) {
+      signInError = 'signInFailed'; render(); return;
+    }
+    view = 'loading'; signInError = ''; render();
+    try {
+      const r = await api({ action: 'start', idToken: response.credential });
+      if (!r || !r.ok) throw new Error((r && r.error) || 'NO_REPLY');
+      handleStart(r);
+    } catch (err) {
+      console.error('GIS error:', err);
+      signInError = 'signInFailed'; view = 'signin'; render();
+    }
   }
 
   function switchAccount() {
-    stopPolling();
     session = null; signInError = ''; view = 'signin';
+    if (window.google && window.google.accounts) {
+      google.accounts.id.disableAutoSelect();
+    }
     render();
-    setTimeout(signIn, 50);
+    setTimeout(gisRender, 50);
   }
+
+  // Dummy stopPolling — kept for safety
+  function stopPolling() {}
 '@
 # Remove popup/polling sign-in functions by index surgery.
 # Find start of the SIGN IN comment block and end of stopPolling() closing brace.
@@ -364,8 +373,9 @@ $examJs = $examJs.Replace(
 $examJs = $examJs -replace '(?m)^  let hsId = null;.*$', ''
 
 $jsPost = '
+  // examInit is called by showScreen(''examtake'', ...) in the app
   window.examInit = function () {
-    // Sync language from localStorage (same key the app uses)
+    // Sync language from localStorage
     try {
       var stored = localStorage.getItem(''mh_lang'');
       if (stored && LANGUAGES.some(function(l){ return l.code === stored; })) lang = stored;
@@ -385,10 +395,18 @@ $jsPost = '
       });
     }
     render();
+    // Render GIS button — if library already loaded do it now, else wait
+    if (window.google && window.google.accounts && window.google.accounts.id) {
+      gisRender();
+    } else {
+      var t = setInterval(function() {
+        if (window.google && window.google.accounts && window.google.accounts.id) {
+          clearInterval(t);
+          gisRender();
+        }
+      }, 100);
+    }
   };
-
-  // Expose signIn globally so onclick="signIn()" on the button works
-  window.signIn = signIn;
 
 }());
 </script>
@@ -399,14 +417,15 @@ $app = $app.Replace('</body>', $examJsBlock + '</body>')
 # ── Verification checks ───────────────────────────────────────────────────────
 $checks = @(
     @{ label='EXAM_URL cleared';              pass=$app.Contains("window.EXAM_URL = '';") },
+    @{ label='GIS script tag added';          pass=$app.Contains('accounts.google.com/gsi/client') },
     @{ label='examStartLink is button';       pass=$app.Contains('<button type="button" id="examStartLink"') },
     @{ label='examtake in showScreen';        pass=$app.Contains("const inExamTake = name === 'examtake'") },
     @{ label='showScreen exposed to window';  pass=$app.Contains('window.showScreen = showScreen') },
     @{ label='updateExamLink is no-op';       pass=(-not $app.Contains("examLink.setAttribute('aria-disabled'")) },
     @{ label='screenExamTake injected';       pass=$app.Contains('id="screenExamTake"') },
-    @{ label='signIn exposed globally';      pass=$app.Contains('window.signIn = signIn') },
-    @{ label='signIn popup function';         pass=$app.Contains("function signIn()") },
-    @{ label='pollTimer present';             pass=$app.Contains('pollTimer') },
+    @{ label='gbtnWrap for GIS button';       pass=$app.Contains('id="gbtnWrap"') },
+    @{ label='gisRender function';            pass=$app.Contains('function gisRender()') },
+    @{ label='onGisCredential callback';      pass=$app.Contains('function onGisCredential') },
     @{ label='examInit exported';             pass=$app.Contains('window.examInit') },
     @{ label='exam CSS injected';             pass=$app.Contains('.hidden { display:none !important; }') }
 )
